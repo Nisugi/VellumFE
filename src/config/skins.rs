@@ -1122,7 +1122,7 @@ pub fn write_scaffold(name: &str) -> anyhow::Result<PathBuf> {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')),
         "skin names may only use letters, digits, '-' and '_'"
     );
-    let root = crate::config::Config::skins_dir()?.join(name);
+    let root = crate::config::data_dirs::skins_dir()?.join(name);
     let manifest_path = root.join("skin.toml");
     anyhow::ensure!(
         !manifest_path.exists(),
@@ -1131,7 +1131,7 @@ pub fn write_scaffold(name: &str) -> anyhow::Result<PathBuf> {
         manifest_path.display()
     );
     std::fs::create_dir_all(&root)?;
-    crate::config::write_atomic(&manifest_path, SCAFFOLD_MANIFEST)?;
+    crate::config::data_dirs::write_atomic(&manifest_path, SCAFFOLD_MANIFEST)?;
     Ok(manifest_path)
 }
 
@@ -1214,7 +1214,7 @@ pub fn write_harmony_skin(
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')),
         "skin names may only use letters, digits, '-' and '_'"
     );
-    let root = crate::config::Config::skins_dir()?.join(name);
+    let root = crate::config::data_dirs::skins_dir()?.join(name);
     let manifest_path = root.join("skin.toml");
     if manifest_path.exists() {
         let existing = std::fs::read_to_string(&manifest_path).unwrap_or_default();
@@ -1231,14 +1231,14 @@ pub fn write_harmony_skin(
         img.save(root.join(file))
             .map_err(|err| anyhow::anyhow!("cannot write {}: {}", file, err))?;
     }
-    crate::config::write_atomic(&manifest_path, manifest)?;
+    crate::config::data_dirs::write_atomic(&manifest_path, manifest)?;
     Ok(manifest_path)
 }
 
 /// Read and parse `skins/<name>/skin.toml`. Returns the manifest and the
 /// skin directory (for resolving relative image paths).
 pub fn load_manifest(name: &str) -> anyhow::Result<(SkinManifest, PathBuf)> {
-    let root = crate::config::Config::skins_dir()?.join(name);
+    let root = crate::config::data_dirs::skins_dir()?.join(name);
     let manifest_path = root.join("skin.toml");
     let contents = std::fs::read_to_string(&manifest_path)
         .map_err(|err| anyhow::anyhow!("cannot read {}: {}", manifest_path.display(), err))?;
@@ -1253,7 +1253,7 @@ pub fn load_manifest(name: &str) -> anyhow::Result<(SkinManifest, PathBuf)> {
 /// directory (manifest paths are relative to it); a missing manifest is
 /// just "no shared sheets".
 pub fn load_global_sheets() -> anyhow::Result<(HashMap<String, SheetSpec>, PathBuf)> {
-    let root = crate::config::Config::global_icons_dir()?;
+    let root = crate::config::data_dirs::global_icons_dir()?;
     let manifest_path = root.join("icons.toml");
     let contents = match std::fs::read_to_string(&manifest_path) {
         Ok(contents) => contents,
@@ -1289,7 +1289,7 @@ pub fn resolve_image_path(root: &Path, image: &str) -> PathBuf {
     if local.is_file() {
         return local;
     }
-    if let Ok(pool) = crate::config::Config::global_images_dir() {
+    if let Ok(pool) = crate::config::data_dirs::global_images_dir() {
         let pooled = pool.join(raw);
         if pooled.is_file() {
             return pooled;
@@ -1300,7 +1300,7 @@ pub fn resolve_image_path(root: &Path, image: &str) -> PathBuf {
 
 /// Skin directory names that contain a skin.toml, sorted.
 pub fn list_skins() -> Vec<String> {
-    let Ok(dir) = crate::config::Config::skins_dir() else {
+    let Ok(dir) = crate::config::data_dirs::skins_dir() else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(dir) else {

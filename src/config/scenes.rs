@@ -76,7 +76,7 @@ impl StageScene {
         if name.is_empty() || name.contains(['/', '\\']) {
             anyhow::bail!("invalid scene name '{name}'");
         }
-        Ok(super::Config::scenes_dir()?.join(format!("{name}.toml")))
+        Ok(super::data_dirs::scenes_dir()?.join(format!("{name}.toml")))
     }
 
     /// Load one scene by name.
@@ -93,7 +93,7 @@ impl StageScene {
         let path = Self::path(name)?;
         let contents = toml::to_string_pretty(self)
             .map_err(|err| anyhow::anyhow!("cannot serialize scene: {}", err))?;
-        super::write_atomic(&path, contents)
+        super::data_dirs::write_atomic(&path, contents)
             .map_err(|err| anyhow::anyhow!("cannot write {}: {}", path.display(), err))?;
         Ok(())
     }
@@ -283,7 +283,7 @@ pub fn scene_exists(stem: &str) -> bool {
 /// Saved scene names (file stems), sorted. A missing folder is an empty
 /// list, not an error.
 pub fn list_scenes() -> Vec<String> {
-    let Ok(dir) = super::Config::scenes_dir() else {
+    let Ok(dir) = super::data_dirs::scenes_dir() else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn save_load_roundtrip_and_listing() {
-        let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
+        let _guard = crate::config::data_dirs::VELLUM_FE_DIR_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
@@ -378,7 +378,7 @@ mod tests {
         use SceneBinding::*;
         // From an empty scenes dir, create + reload room/location/default
         // scenes with nothing but typed inputs.
-        let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
+        let _guard = crate::config::data_dirs::VELLUM_FE_DIR_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();

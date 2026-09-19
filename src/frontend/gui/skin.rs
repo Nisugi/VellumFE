@@ -737,36 +737,9 @@ impl SkinState {
         self.sync_textures(ctx, "pool");
         self.widget_art = self.build_widget_art();
 
-        // Reset the creature-card art cache: bases resolve lazily per
-        // creature (prepare_creature_art), overlay textures load there too
-        // on first demand. The template is the built-in default (pool
-        // resolve cascade) rooted at the pool; convention status overlays
-        // fold in.
-        {
-            let mut card = skins::CreatureCardSkin::default();
-            card.overlays
-                .extend(crate::core::creature_cards::convention_status_overlays(
-                    &card.overlays,
-                ));
-            // Global wound art (creatures/wounds/<part><rank>.png) fills
-            // the part tables; tiers with their own wound extras ignore
-            // them (tier locking).
-            crate::core::creature_cards::convention_wound_parts(&mut card.parts);
-            let mut cache = self.creature_art.lock().expect("creature art lock");
-            *cache = CreatureArtCache {
-                card,
-                root: self.root.clone(),
-                skin_name: "pool".to_string(),
-                ..Default::default()
-            };
-        }
-        // Art (and its sidecars) may have changed on disk: drop the core
-        // geometry-calibration store so it re-seeds; placed units
-        // recalibrate in place on the revision bump (nobody moves).
-        crate::core::creature_cards::geometry::calibrations()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .invalidate();
+        // Reset the creature-card art cache (and the core calibration
+        // store behind it); the cache owns how.
+        CreatureArtCache::reset_shared(&self.creature_art, &self.root, "pool");
     }
 
     /// Load the shared icon store's sheets (global/images/icons); shared

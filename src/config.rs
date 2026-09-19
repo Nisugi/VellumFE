@@ -17,6 +17,7 @@ pub mod appearance;
 mod colors;
 mod conditions;
 pub mod creature_field;
+pub mod data_dirs;
 mod defaults_refresh;
 mod highlights;
 mod hotbars;

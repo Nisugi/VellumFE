@@ -100,8 +100,8 @@ pub struct CreatureArtCache {
     /// a skin.
     pub card: skins::CreatureCardSkin,
     /// Resolve root: the image pool.
-    pub(super) root: PathBuf,
-    pub(super) skin_name: String,
+    root: PathBuf,
+    skin_name: String,
 }
 
 // TextureHandle has no Debug; summarize (WidgetRenderSettings derives it).
@@ -125,6 +125,48 @@ impl std::fmt::Debug for CreatureArtCache {
 }
 
 impl CreatureArtCache {
+    /// A fresh, empty cache rooted at `root`: bases resolve lazily per
+    /// creature (prepare_creature_art), overlay textures load there too
+    /// on first demand. The template is the built-in default (pool
+    /// resolve cascade) rooted at the pool; convention status overlays
+    /// fold in.
+    pub fn new(root: &Path, skin_name: &str) -> Self {
+        let mut card = skins::CreatureCardSkin::default();
+        card.overlays
+            .extend(crate::core::creature_cards::convention_status_overlays(
+                &card.overlays,
+            ));
+        // Global wound art (creatures/wounds/<part><rank>.png) fills
+        // the part tables; tiers with their own wound extras ignore
+        // them (tier locking).
+        crate::core::creature_cards::convention_wound_parts(&mut card.parts);
+        Self {
+            card,
+            root: root.to_path_buf(),
+            skin_name: skin_name.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// Replace the shared cache with a fresh one (see `new`), then drop the
+    /// core geometry-calibration store. The template is built before the
+    /// cache lock is taken, and the lock is released before the calibration
+    /// store is touched.
+    pub fn reset_shared(shared: &SharedCreatureArt, root: &Path, skin_name: &str) {
+        let fresh = Self::new(root, skin_name);
+        {
+            let mut cache = shared.lock().expect("creature art lock");
+            *cache = fresh;
+        }
+        // Art (and its sidecars) may have changed on disk: drop the core
+        // geometry-calibration store so it re-seeds; placed units
+        // recalibrate in place on the revision bump (nobody moves).
+        crate::core::creature_cards::geometry::calibrations()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate();
+    }
+
     /// Base art for one creature, if prepared. Key mirrors `prepare`.
     pub fn base(&self, noun: &str) -> Option<&CreatureArt> {
         self.bases.get(noun).and_then(|art| art.as_ref())
