@@ -10,6 +10,7 @@ mod boards;
 mod command_widget;
 mod containers;
 mod creature_field;
+mod creature_field_host;
 pub(in crate::frontend::gui) use creature_field::CreatureFieldView;
 mod injury;
 mod links_bars;
@@ -297,7 +298,12 @@ impl VellumGuiApp {
             WindowContent::Targets => Self::render_targets_content(app_core, ui, &tab.window_name),
             WindowContent::CreatureField => {
                 let view = CreatureFieldView::from_app_core(app_core, &tab.window_name, &settings);
-                Self::render_creature_field_content(&view, ui)
+                // Click-to-target: the renderer names the creature, the
+                // game turns that into the command.
+                Self::render_creature_field_content(&view, ui).map(|click| GuiLinkClick {
+                    link_data: Self::direct_command_link(format!("target #{}", click.exist_id)),
+                    click_pos: Self::click_pos_to_grid(click.pointer_pos),
+                })
             }
             WindowContent::Players => Self::render_players_content(app_core, ui),
             WindowContent::Countdown(countdown) => {

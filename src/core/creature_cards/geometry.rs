@@ -308,6 +308,16 @@ pub fn calibrations() -> &'static Mutex<CalibrationStore> {
     STORE.get_or_init(Default::default)
 }
 
+/// Drop the shared store after calibration files changed on disk, so
+/// geometry re-seeds (placed units recalibrate in place on the next
+/// `sync_field` — nobody moves).
+pub fn invalidate_calibrations() {
+    calibrations()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .invalidate();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
