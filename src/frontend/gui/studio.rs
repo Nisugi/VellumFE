@@ -183,13 +183,10 @@ struct StageState {
     new_scene: NewSceneState,
 }
 
-/// Fabricated layout window carrying the Stage's grid/order toggles.
-const STAGE_WINDOW: &str = "studio-stage";
-
 impl StageState {
     fn new(context: StudioRoomContext) -> anyhow::Result<Self> {
         let config = crate::config::Config::load()?;
-        let mut app_core = AppCore::new(config)?;
+        let app_core = AppCore::new(config)?;
         // Launch context wins; a fabricated AppCore that somehow carries
         // room facts (it never does standalone) is the fallback.
         let context = if context.is_empty() {
@@ -205,12 +202,6 @@ impl StageState {
         } else {
             context
         };
-        // In-memory only: the def carries show_grid/show_order for the
-        // renderer's per-window lookup. Never saved.
-        if let Some(mut def) = crate::core::local_catalog::seed("creaturefield") {
-            def.base_mut().name = STAGE_WINDOW.to_string();
-            app_core.layout.windows.push(def);
-        }
         Ok(Self {
             app_core,
             cast: build_cast(),
@@ -330,21 +321,6 @@ impl StageState {
         self.selected = None;
         self.app_core.game_state.target_list.current_target = String::new();
         self.resync();
-    }
-
-    /// Push the panel toggles into the fabricated layout def the renderer
-    /// reads its per-window options from.
-    fn apply_view_options(&mut self) {
-        if let Some(crate::config::WindowDef::CreatureField { data, .. }) = self
-            .app_core
-            .layout
-            .windows
-            .iter_mut()
-            .find(|w| w.name() == STAGE_WINDOW)
-        {
-            data.show_grid = self.show_grid;
-            data.show_order = self.show_order;
-        }
     }
 
     /// Art wanted for the current roster — same recipe as the game's
@@ -1152,18 +1128,24 @@ impl StageState {
             ui.checkbox(&mut self.show_grid, "Grid");
             ui.checkbox(&mut self.show_order, "Draw order");
         });
-        self.apply_view_options();
         // The renderer allocates the remaining region; remember it for the
         // drag interact below (same origin + size).
         let rect = egui::Rect::from_min_size(ui.next_widget_position(), ui.available_size());
-        let settings =
-            super::app::WidgetRenderSettings::for_creature_field(art, Some(self.scene.clone()));
-        let click = super::app::VellumGuiApp::render_creature_field_content(
-            &self.app_core,
-            ui,
-            STAGE_WINDOW,
-            &settings,
-        );
+        // The Stage feeds the renderer its own toggles and scene directly;
+        // creature state still comes from the fabricated AppCore.
+        let view = super::app::widgets::CreatureFieldView {
+            field: &self.app_core.creature_field,
+            creatures: &self.app_core.game_state.room_creatures,
+            game_state: &self.app_core.game_state,
+            current_target: &self.app_core.game_state.target_list.current_target,
+            now_server: chrono::Utc::now().timestamp() + self.app_core.server_time_offset(),
+            gameobj: self.app_core.gameobj_data_cached(),
+            show_grid: self.show_grid,
+            show_order: self.show_order,
+            creature_art: Some(&art),
+            scene: Some(&self.scene),
+        };
+        let click = super::app::VellumGuiApp::render_creature_field_content(&view, ui);
         // Drag-to-place: while a prop is selected, dragging the field view
         // moves it on the ground plane (screen → stage → ground, through
         // the renderer's own mapping and the solver's inverse projection).
