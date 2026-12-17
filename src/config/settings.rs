@@ -1103,9 +1103,9 @@ impl Default for Go2Config {
     }
 }
 
-/// Testing-phase default for `MapConfig::mapdb_repo`; flip to
-/// `elanthia-online/mapdb` when the Cartographer pipeline launches upstream.
-pub const DEFAULT_MAPDB_REPO: &str = "Nisugi/mapdb";
+/// Default for `MapConfig::mapdb_repo`: the Elanthia Online map database,
+/// built by the Cartographer pipeline (`Nisugi/mapdb` during testing).
+pub const DEFAULT_MAPDB_REPO: &str = "elanthia-online/mapdb";
 
 fn default_mapdb_repo() -> String {
     DEFAULT_MAPDB_REPO.to_string()
@@ -1122,8 +1122,8 @@ pub struct MapConfig {
     /// Explicit mapdb JSON file; overrides `lich_dir` discovery when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mapdb_path: Option<String>,
-    /// GitHub repository (`owner/repo`) whose releases carry a `mapdb.json`
-    /// asset; the Download button in Settings > Map pulls from here.
+    /// GitHub repository (`owner/repo`) whose releases carry a
+    /// `mapdb-gs-userland.json` (or older `mapdb.json`) asset; the Download button in Settings > Map pulls from here.
     /// Downloaded data outranks `lich_dir`. Empty disables downloads.
     #[serde(default = "default_mapdb_repo")]
     pub mapdb_repo: String,

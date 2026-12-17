@@ -1,8 +1,10 @@
 //! Downloads the released mapdb from a GitHub repository — the map without
 //! a Lich install (the point on mobile, where there is no Lich folder).
 //!
-//! Releases come from the Cartographer pipeline: each carries a `mapdb.json`
-//! asset in the same Lich format `MapDb::load` already parses. Files land in
+//! Releases come from the Cartographer pipeline (`elanthia-online/mapdb`):
+//! each carries a GemStone `mapdb-gs-userland.json` asset in the same Lich
+//! format `MapDb::load` already parses. Older releases, and repos built by the
+//! earlier pipeline, name it `mapdb.json`; both are recognized. Files land in
 //! `<base>/mapdb/` as `mapdb-<tag>.json`, versioned by tag; only the
 //! repo's current release is kept, so upstream rollbacks take effect.
 //!
@@ -16,18 +18,26 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 const DEFAULT_API_BASE: &str = "https://api.github.com";
-/// The release asset the Cartographer pipeline attaches.
-const ASSET_NAME: &str = "mapdb.json";
+/// The mapdb asset and its StringProc bodies asset, in order of preference.
+/// `elanthia-online/mapdb` publishes one userland pair per game since v1.0.0
+/// (`mapdb-gs-userland.json` + `stringprocs-gs.tar.gz`); earlier releases and
+/// other Cartographer repos ship `mapdb.json` + `stringprocs.tar.gz`. The two
+/// assets of a pair always go together: a stub-form mapdb only resolves
+/// against the tarball built with it.
+const ASSET_PAIRS: [(&str, &str); 2] = [
+    ("mapdb-gs-userland.json", "stringprocs-gs.tar.gz"),
+    ("mapdb.json", "stringprocs.tar.gz"),
+];
 /// Optional community map-overrides asset riding the same release; saved as
 /// `overrides-<tag>.json` beside the mapdb and loaded read-only underneath
 /// the user's personal overrides.
 const OVERRIDES_ASSET_NAME: &str = "overrides.json";
-/// The StringProc bodies asset: a gzipped tar of `stringprocs/wayto/*.rb` and
-/// `stringprocs/timeto/*.rb`. Cartographer stores each edge's script in the
-/// mapdb as `Cartographer.evaluate_script('wayto/room-N-to-M.rb')`; the body
-/// lives in this tarball. Extracted next to the mapdb so a direct-connect
-/// (no-Lich) client can resolve every proc edge natively.
-const STRINGPROCS_ASSET_NAME: &str = "stringprocs.tar.gz";
+// The StringProc bodies asset (second of each pair above) is a gzipped tar of
+// `stringprocs/wayto/*.rb` and `stringprocs/timeto/*.rb`. Cartographer stores
+// each edge's script in the mapdb as
+// `Cartographer.evaluate_script('wayto/room-N-to-M.rb')`; the body lives in
+// this tarball. Extracted next to the mapdb so a direct-connect (no-Lich)
+// client can resolve every proc edge natively.
 /// Where downloaded mapdbs live under the config base dir.
 pub fn download_dir(base: &Path) -> PathBuf {
     base.join("mapdb")
@@ -300,11 +310,17 @@ fn check_and_download(
     if latest_downloaded(dir).is_some_and(|(installed, _)| installed == tag) {
         return Ok(UpdateStatus::UpToDate { tag });
     }
-    let asset = release
-        .assets
+    let find = |name: &str| release.assets.iter().find(|a| a.name == name);
+    let (asset, stringprocs_name) = ASSET_PAIRS
         .iter()
-        .find(|a| a.name == ASSET_NAME)
-        .ok_or_else(|| format!("release {} has no {ASSET_NAME} asset", release.tag_name))?;
+        .find_map(|&(map, procs)| find(map).map(|asset| (asset, procs)))
+        .ok_or_else(|| {
+            format!(
+                "release {} has no {} asset",
+                release.tag_name,
+                ASSET_PAIRS.map(|(map, _)| map).join(" or ")
+            )
+        })?;
     let mapdb_path = download_asset(&agent, asset, &tag, dir, notify)?;
     // Community overrides are optional and small; a release without them (or
     // a failed fetch) never fails the mapdb install.
@@ -325,11 +341,7 @@ fn check_and_download(
     // would dangle and travel refuses them all. Fail the install and keep
     // whatever was in use. (A release without the asset carries its bodies
     // inline and needs nothing here.)
-    if let Some(sp_asset) = release
-        .assets
-        .iter()
-        .find(|a| a.name == STRINGPROCS_ASSET_NAME)
-    {
+    if let Some(sp_asset) = find(stringprocs_name) {
         let sp_dir = stringprocs_dir(dir, &tag);
         if let Err(e) =
             download_and_extract_stringprocs(&agent, &sp_asset.browser_download_url, &sp_dir)
@@ -357,7 +369,7 @@ pub fn stringprocs_dir(dir: &Path, tag: &str) -> PathBuf {
     dir.join(format!("stringprocs-{tag}"))
 }
 
-/// Download `stringprocs.tar.gz` and extract it into `dest`. The tarball's
+/// Download a StringProc tarball and extract it into `dest`. The tarball's
 /// top-level entry is a `stringprocs/` directory; we flatten that so `dest`
 /// directly contains `wayto/` and `timeto/`.
 fn download_and_extract_stringprocs(
@@ -644,10 +656,15 @@ mod tests {
     /// /asset route) at the API path and the asset body at /asset. One
     /// request per connection; the thread leaks, tests exit anyway.
     fn spawn_stub_with_release(tag: &str, asset_body: &[u8]) -> String {
+        spawn_stub_with_named_release(tag, "mapdb.json", asset_body)
+    }
+
+    /// As above, with the mapdb asset published under `asset_name`.
+    fn spawn_stub_with_named_release(tag: &str, asset_name: &str, asset_body: &[u8]) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let release = format!(
-            r#"{{"tag_name":"{tag}","assets":[{{"name":"mapdb.json","browser_download_url":"{base}/asset","size":{}}}]}}"#,
+            r#"{{"tag_name":"{tag}","assets":[{{"name":"{asset_name}","browser_download_url":"{base}/asset","size":{}}}]}}"#,
             asset_body.len()
         )
         .into_bytes();
@@ -745,6 +762,37 @@ mod tests {
             .map(|(t, _)| t)
             .collect();
         assert_eq!(left, ["v0.4.9"]);
+    }
+
+    #[test]
+    fn downloads_the_per_game_asset_elanthia_online_mapdb_publishes() {
+        // elanthia-online/mapdb v1.0.0+ names the GemStone userland map
+        // mapdb-gs-userland.json; there is no mapdb.json asset any more.
+        let dir = tempfile::tempdir().unwrap();
+        let mapdb = br#"[{"id": 1}]"#.to_vec();
+        let base = spawn_stub_with_named_release("v1.0.0", "mapdb-gs-userland.json", &mapdb);
+        let outcome = check_and_download("x/y", dir.path(), &base, &mut |_| {}).unwrap();
+        assert_eq!(
+            outcome,
+            UpdateStatus::Updated {
+                tag: "v1.0.0".into()
+            }
+        );
+        let (tag, path) = latest_downloaded(dir.path()).unwrap();
+        assert_eq!(tag, "v1.0.0");
+        assert_eq!(std::fs::read(path).unwrap(), mapdb);
+    }
+
+    #[test]
+    fn a_release_with_no_known_mapdb_asset_says_which_names_it_wanted() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = spawn_stub_with_named_release("v1.0.0", "mapdb-dr.json", b"[]");
+        let err = check_and_download("x/y", dir.path(), &base, &mut |_| {}).unwrap_err();
+        assert!(
+            err.contains("mapdb-gs-userland.json or mapdb.json"),
+            "{err}"
+        );
+        assert!(latest_downloaded(dir.path()).is_none());
     }
 
     #[test]

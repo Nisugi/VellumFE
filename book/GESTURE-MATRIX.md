@@ -763,7 +763,7 @@ travel are implemented and settings-gated, all **off by default**: `use_seeking`
 **Map data source priority: explicit `mapdb_path` → downloaded release → `lich_dir`**
 (`map_service.rs:37-60`). Nothing downloads automatically. `.mapdb` / `.mapdb download` /
 `.mapdb remove` / `.mapdb repo <owner/repo>` work in **every** frontend including the
-phone. Default repo `Nisugi/mapdb`.
+phone. Default repo `elanthia-online/mapdb`.
 
 **Four distinct mini-map empty states** (`map_compass.rs:25-55`), each meaning something
 different: no database, loading spinner, `"Map unavailable: {err}"`, and

@@ -378,7 +378,7 @@ pinned = false
 # file documents every config surface.
 #
 # [map]
-# mapdb_repo = "Nisugi/mapdb"      # GitHub repo for map database downloads
+# mapdb_repo = "elanthia-online/mapdb" # GitHub repo for map database downloads
 # lich_dir = ""                    # Lich install dir (auto-detected if empty)
 # mapdb_path = ""                  # Explicit mapdb file (overrides downloads)
 # mapping_mode = false             # Capture session evidence for mapping
