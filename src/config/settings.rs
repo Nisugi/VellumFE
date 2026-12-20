@@ -1111,6 +1111,25 @@ fn default_mapdb_repo() -> String {
     DEFAULT_MAPDB_REPO.to_string()
 }
 
+/// The testing-phase repo that was the default before Cartographer launched
+/// upstream. Configs written since `mapdb_repo` existed have it pinned.
+const LEGACY_MAPDB_REPO: &str = "Nisugi/mapdb";
+
+/// Loads `mapdb_repo`, moving the retired testing default to the current one.
+/// Only that exact value moves (GitHub names are case-insensitive); any other
+/// repo, including an empty one that disables downloads, is the user's choice.
+fn deserialize_mapdb_repo<'de, D>(de: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let repo = String::deserialize(de)?;
+    Ok(if repo.trim().eq_ignore_ascii_case(LEGACY_MAPDB_REPO) {
+        default_mapdb_repo()
+    } else {
+        repo
+    })
+}
+
 /// Map system configuration (mini map widget + map explorer).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MapConfig {
@@ -1123,9 +1142,13 @@ pub struct MapConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mapdb_path: Option<String>,
     /// GitHub repository (`owner/repo`) whose releases carry a
-    /// `mapdb-gs-userland.json` (or older `mapdb.json`) asset; the Download button in Settings > Map pulls from here.
-    /// Downloaded data outranks `lich_dir`. Empty disables downloads.
-    #[serde(default = "default_mapdb_repo")]
+    /// `mapdb-gs-userland.json` (or older `mapdb.json`) asset; the Download
+    /// button in Settings > Map pulls from here. Downloaded data outranks
+    /// `lich_dir`. Empty disables downloads.
+    #[serde(
+        default = "default_mapdb_repo",
+        deserialize_with = "deserialize_mapdb_repo"
+    )]
     pub mapdb_repo: String,
     /// Cartography mode: sketch unmapped rooms as ghost overlays on the map.
     /// Off for everyday play — the mapdb is the truth on screen; unmapped
@@ -1170,6 +1193,34 @@ impl Default for MapConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- mapdb_repo legacy default ------------------------------------
+
+    fn repo_from_toml(line: &str) -> String {
+        toml::from_str::<MapConfig>(line).unwrap().mapdb_repo
+    }
+
+    #[test]
+    fn the_retired_testing_repo_loads_as_the_current_default() {
+        assert_eq!(
+            repo_from_toml(r#"mapdb_repo = "Nisugi/mapdb""#),
+            DEFAULT_MAPDB_REPO
+        );
+        assert_eq!(
+            repo_from_toml(r#"mapdb_repo = "nisugi/MapDB""#),
+            DEFAULT_MAPDB_REPO
+        );
+    }
+
+    #[test]
+    fn other_mapdb_repos_are_left_alone() {
+        assert_eq!(
+            repo_from_toml(r#"mapdb_repo = "someone/mapdb""#),
+            "someone/mapdb"
+        );
+        assert_eq!(repo_from_toml(r#"mapdb_repo = """#), "");
+        assert_eq!(repo_from_toml(""), DEFAULT_MAPDB_REPO);
+    }
 
     // ---- Web sidecar gating -------------------------------------------
 
