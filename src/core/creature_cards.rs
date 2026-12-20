@@ -115,19 +115,25 @@ pub fn resolve_card<'a>(
     now_server: i64,
     gameobj: Option<&GameObjData>,
 ) -> ResolvedCard<'a> {
-    let variant = skin.variants.iter().position(|v| {
-        crate::core::conditions::eval_condition_for_creature(
-            &v.when, gs, now_server, gameobj, flags,
-        )
-    });
+    resolve_card_with(skin, flags, &|cond, flags| {
+        crate::core::conditions::eval_condition_for_creature(cond, gs, now_server, gameobj, flags)
+    })
+}
+
+/// `resolve_card` with the condition evaluation supplied by the caller,
+/// for hosts that render cards without holding a `GameState` (the
+/// creature-field renderer). `eval` answers "does this `when` hold for
+/// this creature".
+pub fn resolve_card_with<'a>(
+    skin: &'a CreatureCardSkin,
+    flags: &CreatureFlags,
+    eval: &dyn Fn(&crate::config::Condition, &CreatureFlags) -> bool,
+) -> ResolvedCard<'a> {
+    let variant = skin.variants.iter().position(|v| eval(&v.when, flags));
     let overlays = skin
         .overlays
         .iter()
-        .filter(|o| {
-            crate::core::conditions::eval_condition_for_creature(
-                &o.when, gs, now_server, gameobj, flags,
-            )
-        })
+        .filter(|o| eval(&o.when, flags))
         .collect();
     ResolvedCard {
         skin,

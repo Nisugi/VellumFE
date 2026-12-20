@@ -68,7 +68,7 @@ pub struct FieldOverrides {
 
 impl FieldOverrides {
     pub fn path() -> anyhow::Result<PathBuf> {
-        Ok(super::Config::global_dir()?.join("creature_field.toml"))
+        Ok(super::data_dirs::global_dir()?.join("creature_field.toml"))
     }
 
     /// Load the store; missing file = defaults, broken file warns and
@@ -96,7 +96,7 @@ impl FieldOverrides {
         clean.scenes.retain(|_, entry| !entry.is_empty());
         let contents = toml::to_string_pretty(&clean)
             .map_err(|err| anyhow::anyhow!("cannot serialize field overrides: {}", err))?;
-        super::write_atomic(&path, contents)
+        super::data_dirs::write_atomic(&path, contents)
             .map_err(|err| anyhow::anyhow!("cannot write {}: {}", path.display(), err))?;
         Ok(())
     }
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn roundtrip_and_missing_file_defaults() {
-        let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
+        let _guard = crate::config::data_dirs::VELLUM_FE_DIR_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();

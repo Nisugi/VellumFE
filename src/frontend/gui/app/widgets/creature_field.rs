@@ -7,9 +7,58 @@
 //! that stage into the widget rect uniformly (fit, centred), which is what
 //! keeps every solver guarantee intact under any window size.
 
-use super::*;
-use crate::core::creature_cards::solver::{ScreenRect, Unit, STAGE_H, STAGE_W};
-use egui::Stroke;
+use super::super::VellumGuiApp;
+use crate::config::scenes::StageScene;
+use crate::config::Condition;
+use crate::core::creature_cards::solver::{CreatureField, ScreenRect, Unit, STAGE_H, STAGE_W};
+use crate::core::state::{Creature, CreatureFlags};
+use crate::frontend::gui::skin::SharedCreatureArt;
+use eframe::egui;
+use eframe::egui::{Color32, Stroke};
+
+/// Everything the creature-field renderer reads, borrowed. The renderer
+/// takes this instead of the whole `AppCore` so its real inputs are
+/// visible (and so hosts other than the game — the Studio Stage — can
+/// feed it without fabricating application state). The game builds one
+/// with `CreatureFieldView::from_app_core` (creature_field_host.rs).
+pub(in crate::frontend::gui) struct CreatureFieldView<'a> {
+    /// The solved field: units, draw order, projection.
+    pub field: &'a CreatureField,
+    /// The room's creatures, looked up by unit member id.
+    pub creatures: &'a [Creature],
+    /// Raw current-target id (normalized by the renderer).
+    pub current_target: &'a str,
+    /// Does this skin "show when…" condition hold for this creature? The
+    /// host owns the game state the answer comes from; the renderer only
+    /// asks (via `core::creature_cards::resolve_card_with`).
+    pub eval_condition: Box<dyn Fn(&Condition, &CreatureFlags) -> bool + 'a>,
+    /// Derived-effect severity for (creature exist id, effect name).
+    pub effect_severity: Box<dyn Fn(&str, &str) -> Option<u8> + 'a>,
+    /// Paint the perspective floor grid.
+    pub show_grid: bool,
+    /// Paint the target-order strip.
+    pub show_order: bool,
+    /// Creature-card art cache; None = placeholder standees.
+    pub creature_art: Option<&'a SharedCreatureArt>,
+    /// Stage scene (backdrop + props); None everywhere in the game today.
+    pub scene: Option<&'a StageScene>,
+}
+
+/// A click on a creature's card. What it MEANS is the host's business:
+/// the game sends a target command, the Studio Stage sets its own target.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::frontend::gui) struct CreatureFieldClick {
+    /// The clicked creature's exist id, normalized (no leading '#').
+    pub exist_id: String,
+    /// Where the pointer was, in egui screen points. Only primary-button
+    /// clicks are reported.
+    pub pointer_pos: egui::Pos2,
+}
+
+/// Exist ids arrive with or without a leading '#'; compare them bare.
+fn bare_id(id: &str) -> String {
+    id.trim().trim_start_matches('#').to_string()
+}
 
 /// Virtual-stage -> widget-rect mapping.
 struct StageMap {
@@ -129,34 +178,20 @@ fn hsv_muted(hue: f32) -> (u8, u8, u8) {
 impl VellumGuiApp {
     // Studio's Stage drives this exact production path; hence gui-wide.
     pub(in crate::frontend::gui) fn render_creature_field_content(
-        app_core: &AppCore,
+        view: &CreatureFieldView<'_>,
         ui: &mut egui::Ui,
-        window_name: &str,
-        settings: &WidgetRenderSettings,
-    ) -> Option<GuiLinkClick> {
-        // Per-window options from the layout def (shared with the TUI).
-        let (show_grid, show_order) = match app_core
-            .layout
-            .windows
-            .iter()
-            .find(|w| w.name() == window_name)
-        {
-            Some(crate::config::WindowDef::CreatureField { data, .. }) => {
-                (data.show_grid, data.show_order)
-            }
-            _ => (true, false),
-        };
+    ) -> Option<CreatureFieldClick> {
+        let (show_grid, show_order) = (view.show_grid, view.show_order);
 
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
         let painter = ui.painter_at(rect);
         let map = StageMap::fit(rect);
-        let field = &app_core.creature_field;
+        let field = view.field;
 
         // Skin creature art (and scene art), prepared in the update loop;
         // render only reads.
-        let art_cache = settings
+        let art_cache = view
             .creature_art
-            .as_ref()
             .map(|a| a.lock().expect("creature art lock"));
         let art_cache = art_cache.as_deref();
 
@@ -168,7 +203,7 @@ impl VellumGuiApp {
         // the stage rect. One transform for the painted scene and the
         // objects on it — resizing the window can no longer make them
         // drift apart.
-        let scene = settings.scene.as_deref();
+        let scene = view.scene;
         if let Some(scene) = scene {
             if let Some(color) = scene.background_color.as_deref().and_then(parse_hex_rgb) {
                 painter.rect_filled(rect, 0.0, color);
@@ -210,12 +245,8 @@ impl VellumGuiApp {
             Self::paint_field_floor(&painter, &map, field);
         }
 
-        let current_target =
-            Self::normalize_entity_id(&app_core.game_state.target_list.current_target);
+        let current_target = bare_id(view.current_target);
         let now_ms = ui.input(|i| i.time) * 1000.0;
-        let now_server =
-            chrono::Utc::now().timestamp() + app_core.message_processor.server_time_offset;
-        let gameobj = app_core.gameobj_data_cached();
         let mut any_animated = false;
 
         // Far -> near (painter's algorithm), ground-z keyed in the solver.
@@ -245,16 +276,11 @@ impl VellumGuiApp {
             };
             let unit = &field.units()[i];
             for member in &unit.members {
-                let Some(creature) = app_core
-                    .game_state
-                    .room_creatures
-                    .iter()
-                    .find(|c| &c.id == member)
-                else {
+                let Some(creature) = view.creatures.iter().find(|c| &c.id == member) else {
                     continue;
                 };
                 let is_target = !current_target.is_empty()
-                    && Self::normalize_entity_id(member) == current_target;
+                    && bare_id(member) == current_target;
                 any_animated |= Self::paint_creature_card(
                     &painter,
                     &map,
@@ -265,9 +291,7 @@ impl VellumGuiApp {
                     now_ms,
                     ui.visuals().dark_mode,
                     art_cache,
-                    &app_core.game_state,
-                    now_server,
-                    gameobj,
+                    view,
                 );
             }
         }
@@ -289,7 +313,7 @@ impl VellumGuiApp {
                 order.reverse(); // nearest first
                 for &i in &order {
                     let unit = &field.units()[i];
-                    let card = map.rect(&Self::lifted_rect(app_core, field, unit));
+                    let card = map.rect(&Self::lifted_rect(view.creatures, field, unit));
                     if card.contains(pos) {
                         // A mounted pair: pick the rider half above the
                         // saddle line, the mount below.
@@ -300,12 +324,10 @@ impl VellumGuiApp {
                         } else {
                             &unit.members[0]
                         };
-                        let id = Self::normalize_entity_id(member);
-                        return Some(Self::gui_link_click_from_response(
-                            &response,
-                            ui,
-                            Self::direct_command_link(format!("target #{id}")),
-                        ));
+                        return Some(CreatureFieldClick {
+                            exist_id: bare_id(member),
+                            pointer_pos: pos,
+                        });
                     }
                 }
             }
@@ -316,12 +338,12 @@ impl VellumGuiApp {
     /// The card rect with any airborne lift applied (screen-space, after
     /// projection — the floor footprint does not move).
     fn lifted_rect(
-        app_core: &AppCore,
-        field: &crate::core::creature_cards::solver::CreatureField,
+        creatures: &[Creature],
+        field: &CreatureField,
         unit: &Unit,
     ) -> ScreenRect {
         let mut r = field.rect(unit);
-        if let Some(lift) = Self::unit_lift(app_core, unit) {
+        if let Some(lift) = Self::unit_lift(creatures, unit) {
             let dy = lift * (r.y1 - r.y0);
             r.y0 += dy;
             r.y1 += dy;
@@ -332,10 +354,8 @@ impl VellumGuiApp {
     /// Airborne lift fraction for a unit (negative = up), from the lead
     /// member's flags. Manifest-driven LiftSpec values take over once
     /// creature-card skins are authored; these are the built-in defaults.
-    fn unit_lift(app_core: &AppCore, unit: &Unit) -> Option<f32> {
-        let creature = app_core
-            .game_state
-            .room_creatures
+    fn unit_lift(creatures: &[Creature], unit: &Unit) -> Option<f32> {
+        let creature = creatures
             .iter()
             .find(|c| unit.members.first() == Some(&c.id))?;
         let flags = creature.flags.as_ref()?;
@@ -469,9 +489,7 @@ impl VellumGuiApp {
         now_ms: f64,
         dark: bool,
         art_cache: Option<&crate::frontend::gui::skin::CreatureArtCache>,
-        gs: &crate::core::state::GameState,
-        now_server: i64,
-        gameobj: Option<&crate::core::gameobj_data::GameObjData>,
+        view: &CreatureFieldView<'_>,
     ) -> bool {
         let flags = creature.flags.as_ref();
         let dead = creature.is_dead();
@@ -484,12 +502,10 @@ impl VellumGuiApp {
         let token = crate::core::creature_cards::naming::name_token(&creature.name);
         let art = art_cache.and_then(|c| c.base(&token));
         let resolved = match (art_cache, flags) {
-            (Some(cache), Some(flags)) => Some(crate::core::creature_cards::resolve_card(
+            (Some(cache), Some(flags)) => Some(crate::core::creature_cards::resolve_card_with(
                 &cache.card,
                 flags,
-                gs,
-                now_server,
-                gameobj,
+                &*view.eval_condition,
             )),
             _ => None,
         };
@@ -684,7 +700,7 @@ impl VellumGuiApp {
                     art,
                     dest,
                     now_ms,
-                    &|name| gs.creature_effect_severity(&creature.id, name),
+                    &|name| (view.effect_severity)(&creature.id, name),
                 );
                 // Per-part wound art from the extended feed (bridge-fed
                 // `injuries` attr): the skin's part tables key the same
@@ -1189,7 +1205,7 @@ impl VellumGuiApp {
             let is_sel = unit
                 .members
                 .iter()
-                .any(|m| Self::normalize_entity_id(m) == current_target);
+                .any(|m| bare_id(m) == current_target);
             painter.circle_filled(
                 map.pt(fx, y_bar),
                 if is_sel { 5.0 } else { 3.4 } * map.scale.max(0.5),

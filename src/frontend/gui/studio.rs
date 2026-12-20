@@ -8,8 +8,8 @@
 use anyhow::anyhow;
 use eframe::egui;
 
-use crate::core::state::{Creature, CreatureFlags, CRTR_STATUS_FLAGS};
-use crate::core::AppCore;
+use crate::core::creature_cards::solver::CreatureField;
+use crate::core::state::{Creature, CreatureFlags, GameState, CRTR_STATUS_FLAGS};
 
 use super::app::editors::{
     CalibrationOutcome, CreatureCalibrationState, DollSetsEditorState, FrameCalibrationState,
@@ -29,12 +29,6 @@ pub struct StudioRoomContext {
     pub uid: Option<i64>,
     pub title: Option<String>,
     pub location: Option<String>,
-}
-
-impl StudioRoomContext {
-    fn is_empty(&self) -> bool {
-        self.uid.is_none() && self.title.is_none() && self.location.is_none()
-    }
 }
 
 /// New-scene naming state: an explicit binding choice plus typed inputs,
@@ -127,7 +121,7 @@ pub struct StudioApp {
     doll_sets_opened: bool,
     status: Vec<String>,
     styled: bool,
-    /// Built lazily on first Stage entry (AppCore::new is FS-only here).
+    /// Built lazily on first Stage entry (the cast scan reads the pool).
     stage: Option<StageState>,
     /// Room facts from the launching client (new-scene prefill only).
     room_context: StudioRoomContext,
@@ -143,10 +137,18 @@ struct CastEntry {
     areas: Vec<String>,
 }
 
-/// The Stage sandbox: a fabricated AppCore whose room roster and target
-/// state feed the production creature-field pipeline.
+/// The Stage sandbox: a fabricated room roster and target state feeding
+/// the production creature-field pipeline (`sync_field` + the renderer).
 struct StageState {
-    app_core: AppCore,
+    /// The solved field, synced from `game_state.room_creatures`.
+    field: CreatureField,
+    /// Roster generation / calibration revision `field` was last synced
+    /// against (`sync_field`'s bookkeeping).
+    field_synced_gen: u64,
+    field_synced_cal: u64,
+    /// Only the roster, its generation, and the current target are used;
+    /// held whole because `sync_field` takes a `GameState`.
+    game_state: GameState,
     cast: Vec<CastEntry>,
     filter: String,
     next_id: u64,
@@ -183,36 +185,13 @@ struct StageState {
     new_scene: NewSceneState,
 }
 
-/// Fabricated layout window carrying the Stage's grid/order toggles.
-const STAGE_WINDOW: &str = "studio-stage";
-
 impl StageState {
-    fn new(context: StudioRoomContext) -> anyhow::Result<Self> {
-        let config = crate::config::Config::load()?;
-        let mut app_core = AppCore::new(config)?;
-        // Launch context wins; a fabricated AppCore that somehow carries
-        // room facts (it never does standalone) is the fallback.
-        let context = if context.is_empty() {
-            StudioRoomContext {
-                uid: app_core
-                    .nav_room_id
-                    .as_deref()
-                    .and_then(|s| s.trim().parse::<i64>().ok())
-                    .filter(|&u| u != 0),
-                title: app_core.current_room_title(),
-                location: app_core.current_room_scope().location,
-            }
-        } else {
-            context
-        };
-        // In-memory only: the def carries show_grid/show_order for the
-        // renderer's per-window lookup. Never saved.
-        if let Some(mut def) = crate::core::local_catalog::seed("creaturefield") {
-            def.base_mut().name = STAGE_WINDOW.to_string();
-            app_core.layout.windows.push(def);
-        }
-        Ok(Self {
-            app_core,
+    fn new(context: StudioRoomContext) -> Self {
+        Self {
+            field: CreatureField::default(),
+            field_synced_gen: 0,
+            field_synced_cal: 0,
+            game_state: GameState::new(),
             cast: build_cast(),
             filter: String::new(),
             next_id: 0,
@@ -231,7 +210,7 @@ impl StageState {
             open_scenery_cal: false,
             pending_status: Vec::new(),
             new_scene: NewSceneState::new(context),
-        })
+        }
     }
 
     /// Mark the roster dirty. The actual sync runs in `stage_ui`'s frame
@@ -240,13 +219,13 @@ impl StageState {
     /// commits its placement), so a spawn lands one frame later with its
     /// true envelope instead of immediately with a fallback guess.
     fn resync(&mut self) {
-        self.app_core.game_state.room_creatures_generation += 1;
+        self.game_state.room_creatures_generation += 1;
     }
 
     /// First flagged rider pairs with first flagged mount; changes tear
     /// down the old pair (when both halves still stand) before applying.
     fn refresh_mounts(&mut self) {
-        let gs = &self.app_core.game_state;
+        let gs = &self.game_state;
         let rider = gs
             .room_creatures
             .iter()
@@ -263,26 +242,22 @@ impl StageState {
         }
         if let Some((old_rider, _)) = self.pair.take() {
             let still_paired = self
-                .app_core
-                .creature_field
+                .field
                 .unit_of(&old_rider)
                 .is_some_and(|u| u.members.len() > 1);
             if still_paired {
                 let (standing, prone) = self
-                    .app_core
                     .game_state
                     .room_creatures
                     .iter()
                     .find(|c| c.id == old_rider)
                     .map(crate::core::creature_cards::card_boxes_for)
                     .unwrap_or_default();
-                self.app_core
-                    .creature_field
-                    .dismount(&old_rider, standing, prone);
+                self.field.dismount(&old_rider, standing, prone);
             }
         }
         if let Some((rider, mount)) = &desired {
-            let field = &mut self.app_core.creature_field;
+            let field = &mut self.field;
             if field.unit_of(rider).is_some_and(|u| u.members.len() == 1)
                 && field.unit_of(mount).is_some_and(|u| u.members.len() == 1)
             {
@@ -297,7 +272,7 @@ impl StageState {
     fn spawn(&mut self, display: &str, noun: Option<String>) {
         self.next_id += 1;
         let id = format!("studio-{}", self.next_id);
-        self.app_core.game_state.room_creatures.push(Creature {
+        self.game_state.room_creatures.push(Creature {
             name: display.to_string(),
             noun,
             id: id.clone(),
@@ -312,46 +287,27 @@ impl StageState {
     }
 
     fn remove(&mut self, id: &str) {
-        self.app_core
-            .game_state
-            .room_creatures
-            .retain(|c| c.id != id);
+        self.game_state.room_creatures.retain(|c| c.id != id);
         if self.selected.as_deref() == Some(id) {
             self.selected = None;
         }
-        if self.app_core.game_state.target_list.current_target == id {
-            self.app_core.game_state.target_list.current_target = String::new();
+        if self.game_state.target_list.current_target == id {
+            self.game_state.target_list.current_target = String::new();
         }
         self.resync();
     }
 
     fn clear(&mut self) {
-        self.app_core.game_state.room_creatures.clear();
+        self.game_state.room_creatures.clear();
         self.selected = None;
-        self.app_core.game_state.target_list.current_target = String::new();
+        self.game_state.target_list.current_target = String::new();
         self.resync();
-    }
-
-    /// Push the panel toggles into the fabricated layout def the renderer
-    /// reads its per-window options from.
-    fn apply_view_options(&mut self) {
-        if let Some(crate::config::WindowDef::CreatureField { data, .. }) = self
-            .app_core
-            .layout
-            .windows
-            .iter_mut()
-            .find(|w| w.name() == STAGE_WINDOW)
-        {
-            data.show_grid = self.show_grid;
-            data.show_order = self.show_order;
-        }
     }
 
     /// Art wanted for the current roster — same recipe as the game's
     /// update loop (family from the bestiary, wounds from flags; prone art always loads so envelopes are known up front).
     fn wanted_art(&self) -> Vec<super::skin::WantedCreature> {
-        self.app_core
-            .game_state
+        self.game_state
             .room_creatures
             .iter()
             .map(|c| {
@@ -627,7 +583,7 @@ impl StageState {
                     });
                 }
             });
-        let (z_near, z_far) = self.app_core.creature_field.depth_range();
+        let (z_near, z_far) = self.field.depth_range();
         if let Some(image) = add_request {
             // New props spawn at stage centre, mid depth.
             let scene = Arc::make_mut(&mut self.scene);
@@ -705,13 +661,13 @@ impl StageState {
         // whatever previews is exactly what a reload will produce.
         {
             let fallback = FieldParams::default();
-            let live = &mut self.app_core.creature_field.params;
+            let live = &mut self.field.params;
             if live.sanitize_camera(&fallback) {
                 self.pending_status
                     .push("Camera values clamped to valid range before save".to_string());
             }
         }
-        let params = self.app_core.creature_field.params.clone();
+        let params = self.field.params.clone();
         let mut base = FieldParams::default();
         if crate::config::scenes::matchable(&name) != "default" {
             if let Some(default_scene) = load_default_scene(Some(&name)) {
@@ -728,8 +684,10 @@ impl StageState {
             Ok(()) => {
                 self.pending_status
                     .push(format!("Scene '{name}' saved (camera/solver embedded sparse)"));
-                // The game may have this scene bound; re-read it.
-                self.app_core.reload_creature_field_files();
+                // Calibration sidecars may have changed along with the
+                // scene files; re-seed geometry (same call the game's
+                // `reload_creature_field_files` makes).
+                crate::core::creature_cards::geometry::invalidate_calibrations();
             }
             Err(err) => self
                 .pending_status
@@ -754,7 +712,7 @@ impl StageState {
                     None,
                     &crate::config::creature_field::FieldOverrides::default(),
                 );
-                let field = &mut self.app_core.creature_field;
+                let field = &mut self.field;
                 if field.params != params {
                     field.params = params;
                     field.generation = field.generation.wrapping_add(1);
@@ -845,7 +803,6 @@ impl StageState {
                 }
             });
             let roster: Vec<(String, String)> = self
-                .app_core
                 .game_state
                 .room_creatures
                 .iter()
@@ -883,7 +840,7 @@ impl StageState {
             // a typed NaN) never reaches the renderer or a saved scene.
             {
                 use crate::core::creature_cards::solver::camera_limits::*;
-                let params = &mut self.app_core.creature_field.params;
+                let params = &mut self.field.params;
                 let before = params.clone();
                 egui::Grid::new("stage_camera").num_columns(2).show(ui, |ui| {
                     ui.label("focal");
@@ -964,7 +921,7 @@ impl StageState {
                     reset_to = Some(base);
                 }
                 if let Some(base) = reset_to {
-                    let params = &mut self.app_core.creature_field.params;
+                    let params = &mut self.field.params;
                     params.focal = base.focal;
                     params.cam_h = base.cam_h;
                     params.z0 = base.z0;
@@ -973,7 +930,7 @@ impl StageState {
                     params.cell_w = base.cell_w;
                 }
             });
-            let params = &mut self.app_core.creature_field.params;
+            let params = &mut self.field.params;
 
             ui.separator();
             ui.checkbox(&mut self.show_solver_tuning, "Show solver tuning (testing)");
@@ -1043,11 +1000,10 @@ impl StageState {
     /// bools, wounds, health, targeting, mounting.
     fn simulator_ui(&mut self, ui: &mut egui::Ui, id: &str) {
         let mut structural = false;
-        let is_target = self.app_core.game_state.target_list.current_target == id;
+        let is_target = self.game_state.target_list.current_target == id;
         let mut want_target = is_target;
         {
             let Some(creature) = self
-                .app_core
                 .game_state
                 .room_creatures
                 .iter_mut()
@@ -1139,7 +1095,7 @@ impl StageState {
             });
         }
         if want_target != is_target {
-            self.app_core.game_state.target_list.current_target =
+            self.game_state.target_list.current_target =
                 if want_target { id.to_string() } else { String::new() };
         }
         if structural {
@@ -1152,18 +1108,35 @@ impl StageState {
             ui.checkbox(&mut self.show_grid, "Grid");
             ui.checkbox(&mut self.show_order, "Draw order");
         });
-        self.apply_view_options();
         // The renderer allocates the remaining region; remember it for the
         // drag interact below (same origin + size).
         let rect = egui::Rect::from_min_size(ui.next_widget_position(), ui.available_size());
-        let settings =
-            super::app::WidgetRenderSettings::for_creature_field(art, Some(self.scene.clone()));
-        let click = super::app::VellumGuiApp::render_creature_field_content(
-            &self.app_core,
-            ui,
-            STAGE_WINDOW,
-            &settings,
-        );
+        // The Stage feeds the renderer its own toggles and scene directly;
+        // creature state comes from the fabricated roster. No session: the
+        // server clock offset is zero and no gameobj data is loaded.
+        let game_state = &self.game_state;
+        let now_server = chrono::Utc::now().timestamp();
+        let view = super::app::widgets::CreatureFieldView {
+            field: &self.field,
+            creatures: &game_state.room_creatures,
+            current_target: &game_state.target_list.current_target,
+            eval_condition: Box::new(move |cond, flags| {
+                crate::core::conditions::eval_condition_for_creature(
+                    cond, game_state, now_server, None, flags,
+                )
+            }),
+            effect_severity: Box::new(move |exist, name| {
+                game_state.creature_effect_severity(exist, name)
+            }),
+            show_grid: self.show_grid,
+            show_order: self.show_order,
+            creature_art: Some(&art),
+            scene: Some(&self.scene),
+        };
+        let click = super::app::VellumGuiApp::render_creature_field_content(&view, ui);
+        // The view's boxed closures borrow the roster; release it before
+        // the drag/click handling below mutates the field and the target.
+        drop(view);
         // Drag-to-place: while a prop is selected, dragging the field view
         // moves it on the ground plane (screen → stage → ground, through
         // the renderer's own mapping and the solver's inverse projection).
@@ -1177,7 +1150,7 @@ impl StageState {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let (sx, sy) =
                         super::app::VellumGuiApp::creature_field_stage_pos(rect, pos);
-                    let (x, z) = self.app_core.creature_field.ground_from_screen(sx, sy);
+                    let (x, z) = self.field.ground_from_screen(sx, sy);
                     let scene = std::sync::Arc::make_mut(&mut self.scene);
                     if let Some(prop) = scene.props.get_mut(k) {
                         prop.x = x;
@@ -1198,7 +1171,7 @@ impl StageState {
             if response.drag_started() {
                 self.dragging_creature = response.interact_pointer_pos().and_then(|pos| {
                     let (sx, sy) = super::app::VellumGuiApp::creature_field_stage_pos(rect, pos);
-                    let field = &self.app_core.creature_field;
+                    let field = &self.field;
                     let mut hit: Option<(f32, String)> = None;
                     for u in field.units() {
                         let r = field.rect(u);
@@ -1216,19 +1189,17 @@ impl StageState {
                     response.interact_pointer_pos(),
                 ) {
                     let (sx, sy) = super::app::VellumGuiApp::creature_field_stage_pos(rect, pos);
-                    self.app_core.creature_field.place_at(&id, sx, sy);
+                    self.field.place_at(&id, sx, sy);
                 }
             }
             if response.drag_stopped() {
                 self.dragging_creature = None;
             }
         }
-        // The renderer's click-to-target emits the game command; the Stage
-        // applies it locally instead of sending it anywhere.
+        // The renderer reports which card was clicked; the Stage targets
+        // it locally instead of sending a command anywhere.
         if let Some(click) = click {
-            if let Some(id) = click.link_data.noun.strip_prefix("target #") {
-                self.app_core.game_state.target_list.current_target = id.to_string();
-            }
+            self.game_state.target_list.current_target = click.exist_id;
         }
     }
 }
@@ -1468,21 +1439,11 @@ impl StudioApp {
 
     fn stage_ui(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
         if self.stage.is_none() {
-            match StageState::new(self.room_context.clone()) {
-                Ok(stage) => {
-                    self.push_status(format!("Stage ready: {} castable bases", stage.cast.len()));
-                    self.stage = Some(stage);
-                }
-                Err(err) => {
-                    self.push_status(format!("Stage init failed: {err:#}"));
-                }
-            }
+            let stage = StageState::new(self.room_context.clone());
+            self.push_status(format!("Stage ready: {} castable bases", stage.cast.len()));
+            self.stage = Some(stage);
         }
         let Some(stage) = self.stage.as_mut() else {
-            egui::CentralPanel::default().show(root, |ui| {
-                ui.heading("Stage");
-                ui.weak("Stage unavailable — see the status bar");
-            });
             return;
         };
         // Scene edits re-point the Arc (make_mut); rebuild the solver's
@@ -1496,7 +1457,7 @@ impl StudioApp {
         if scene_changed {
             let obstacles =
                 crate::core::creature_cards::scene_obstacles(Some(&stage.scene));
-            stage.app_core.creature_field.set_obstacles(obstacles);
+            stage.field.set_obstacles(obstacles);
             stage.obstacle_scene = Some(stage.scene.clone());
         }
         // Art prep FIRST, roster sync second (finding 8): preparing the
@@ -1510,10 +1471,10 @@ impl StudioApp {
             self.skin_state.prepare_creature_art(ctx, &wanted);
         }
         crate::core::creature_cards::sync_field(
-            &mut stage.app_core.creature_field,
-            &mut stage.app_core.creature_field_synced_gen,
-            &mut stage.app_core.creature_field_synced_cal,
-            &stage.app_core.game_state,
+            &mut stage.field,
+            &mut stage.field_synced_gen,
+            &mut stage.field_synced_cal,
+            &stage.game_state,
             &[],
         );
         stage.refresh_mounts();

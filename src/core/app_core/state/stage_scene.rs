@@ -128,10 +128,7 @@ impl AppCore {
         // Sidecar calibration may have changed with the files; drop the
         // shared store so geometry re-seeds (placed units recalibrate in
         // place on the next sync — nobody moves).
-        crate::core::creature_cards::geometry::calibrations()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .invalidate();
+        crate::core::creature_cards::geometry::invalidate_calibrations();
         self.stage_scene = None;
         self.stage_scene_name = None;
         self.default_stage_scene = None;
