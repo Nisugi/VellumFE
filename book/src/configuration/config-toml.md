@@ -109,7 +109,7 @@ Where the [map widget](../widgets/map.md) finds its data (GUI):
 [map]
 lich_dir = "C:/Lich5"              # Lich install (folder containing data/)
 # mapdb_path = "C:/maps/map.json"    # explicit file; overrides everything
-mapdb_repo = "Nisugi/mapdb"        # GitHub repo for Settings > Map downloads
+mapdb_repo = "elanthia-online/mapdb" # GitHub repo for Settings > Map downloads
 mapping_mode = false               # Cartography mode: sketch unmapped rooms
 ```
 

@@ -269,7 +269,7 @@ and offers **Download map data** and a delete action.
 | Field | Type | Default | What it does |
 |---|---|---|---|
 | `mapdb_path` | string | unset | Explicit map database JSON file. Outranks everything. |
-| `mapdb_repo` | string | `"Nisugi/mapdb"` | GitHub `owner/repo` whose releases carry `mapdb.json`. Empty disables downloads. |
+| `mapdb_repo` | string | `"elanthia-online/mapdb"` | GitHub `owner/repo` whose releases carry `mapdb-gs-userland.json` (or, for older releases, `mapdb.json`). Empty disables downloads. |
 | `lich_dir` | string | unset | Lich install folder (the one containing `data/`). The newest `data/<GAME>/map-<timestamp>.json` for the connected game is used. |
 | `mapping_mode` | bool | `false` | Cartography Mode — render unmapped rooms as ghost sketches. |
 
@@ -284,7 +284,7 @@ load), and `.room` (how the current room resolved).
 ```toml
 [map]
 lich_dir = "C:/Lich5"
-mapdb_repo = "Nisugi/mapdb"
+mapdb_repo = "elanthia-online/mapdb"
 mapping_mode = false
 ```
 
